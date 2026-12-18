@@ -1,0 +1,8 @@
+{
+  "name": "Remix CosPro Studio — 全流程 Cosplay 分层精修与质感迁移",
+  "description": "面向商业 Cosplay 摄影的暗黑专业级全流程分层精修与质感迁移工作台，支持 Google Gemini Nano Banana 3 与第三方 OpenAI 兼容协议、4K/8K 阶梯出图、高清脸部羽化拼回与真·黑蒙版多层 PSD 导出。",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

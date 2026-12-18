@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+    background-color: #0b0c10;
+    color: #f4f4f5;
+  }
+
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+}
+
+/* Transparent PNG preview backdrop (neutral studio dark tone, never bright white) */
+.alpha-studio-grid {
+  background-color: #111318;
+  background-image:
+    linear-gradient(45deg, #171a21 25%, transparent 25%),
+    linear-gradient(-45deg, #171a21 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #171a21 75%),
+    linear-gradient(-45deg, transparent 75%, #171a21 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+/* Subtle custom scrollbars for dark studio workspace */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0b0c10;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #272b36;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3a4050;
+}

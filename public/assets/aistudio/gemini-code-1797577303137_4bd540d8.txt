@@ -1,0 +1,108 @@
+Build a dark-mode, professional single-page web app called "CosPro Studio — 全流程 Cosplay 分层精修与质感迁移" that supports BOTH the official Google Gemini API (`@google/genai`, `gemini-nano-banana-3` on `v1beta`) AND Third-Party OpenAI-Compatible API relays. It executes a complete commercial cosplay retouching workflow from raw camera photo to 4K/8K output and true multi-layer Photoshop `.psd` export.
+
+Use Simplified Chinese (简体中文) for all UI labels, buttons, tooltips, and status messages.
+
+### 1. Dual API Provider Settings Panel (Top Bar Drawer / Modal, Persisted in `localStorage`)
+Provide a clean `API 设置` drawer with a provider toggle:
+1. **Google 官方 Gemini API (默认)**:
+   - Uses `@google/genai` (`ai.models.generateContent`) with `model: "gemini-nano-banana-3"` on `v1beta` and `responseModalities: ["IMAGE"]`. **NEVER use deprecated Imagen endpoints/models (`generateImages` / `imagen-*`).**
+   - Uses the AI Studio linked API key (or user-provided Gemini API key; never hardcoded).
+   - Always filters out intermediate `part.thought === true` frames when reading `candidates[0].content.parts`, extracting ONLY the final non-thought image `inlineData`.
+2. **第三方 OpenAI 兼容协议 (OpenAI-Compatible Relay)**:
+   - Fields (saved in `localStorage`, never hardcoded):
+     - `Base URL` (e.g., `https://api.example.com/v1`): auto-strip trailing `/` AND normalize `/v1` safely via a dedicated URL builder helper so entering either `https://api.example.com` or `https://api.example.com/v1` NEVER produces duplicated paths like `/v1/v1/chat/completions` or `/v1/v1/models` (display the resolved endpoint URL preview under the input).
+     - `API Key` (password-masked with eye toggle)
+     - `Model ID` (text input + `拉取模型` button calling `GET {normalizedBaseUrl}/models` to populate a selectable list)
+     - `接口模式` selector:
+       - `Chat Completions (/chat/completions)` (default — sends multimodal `messages` with `type: "image_url"` base64 data URIs + `type: "text"` prompt; optionally includes `size` / `aspect_ratio` / `image_size` parameters; response parser MUST robustly extract images from `choices[0].message.content` across all common formats: Markdown base64 image `![...](data:image/...;base64,...)`, Markdown HTTPS image `![...](https://...)`, raw `https://...` image URL, `b64_json`, and array-based multimodal content blocks).
+       - **Cross-Origin HTTPS Image URL Fallback**: When `/chat/completions` (or `/images/edits`) returns a remote HTTPS image URL instead of base64, attempt CORS-enabled `fetch()` / `img.crossOrigin = "anonymous"` conversion to Blob/Canvas/PNG; if the remote host blocks browser CORS, catch gracefully without crashing the pipeline, show a clear Chinese CORS warning with a direct link to open/download the image, and offer a manual paste/upload-result fallback for that node.
+       - `Images Edits (/images/edits)` (`multipart/form-data` upload with PNG `image[]` blobs, `prompt`, `model`, `response_format: "b64_json"`, with URL fallback parsing if the relay returns `data[0].url`).
+     - `测试连接` button (validates `{normalizedBaseUrl}/models` reachability and displays clear Chinese CORS error guidance if the third-party relay blocks browser origin requests).
+   - **Relay Transparency Fallback**: After receiving output on transparent stages (`Node 1B`, `Node 2`, `Node 3A`, `Node 5-FX`), inspect the actual RGBA pixel buffer on an offscreen Canvas; if the relay stripped native alpha (every pixel has `alpha === 255`), display a visible Chinese warning badge and provide an optional one-click client-side **flood-fill edge background removal** toggle (corner-sampled BFS flood fill with gentle edge feathering) that updates the node's cached transparent PNG for downstream nodes and PSD export.
+
+### 2. Strict Image, Resolution, Coordinate & Memory Engineering Rules
+- **Aspect Ratio Mapping**: Auto-detect Source Photo aspect ratio (`naturalWidth / naturalHeight`) and map to the closest valid Nano Banana 3 ratio (`"1:1"`, `"2:3"`, `"3:2"`, `"3:4"`, `"4:3"`, `"4:5"`, `"5:4"`, `"9:16"`, `"16:9"`, `"21:9"`). Lock ALL full-frame nodes (`Node 1A`, `1B`, `2`, `3A`, `3B`, `4`, `5-8K`, `5-FX`) to this mapped ratio (`Node 4B` uses `"1:1"`).
+- **MIME & Transparency Safety**: Always request `mimeType: "image/png"` on EVERY node (NEVER `image/jpeg`, preventing `TRANSPARENT + JPEG` HTTP 400 errors). Enforce a strict per-node `background` lookup table for the official Gemini API: set `background: "TRANSPARENT"` **ONLY** on `Node 1B`, `Node 2`, `Node 3A`, `Node 5-FX`; set `background: "AUTO"` on `Node 1A`, `Node 3B`, `Node 4`, `Node 4B`, `Node 5-8K`. **Prompt Prohibition**: NEVER include `"checkerboard"`, `"white background"`, or `"solid background"` in any prompt.
+- **High-MP Payload Guard (Source & Reference)**: Keep the full-resolution Original Photo in browser memory exclusively for PSD backup layers (`00` & `06`) and `Node 4B` HD Face Patch cropping. Automatically downscale working copies of the Source Photo (for `1K`/`2K` API nodes) AND oversized Reference Images (for `Node 3A`, `3B`, `4`, `4B`) to max `2048px` on the longest edge (aspect-ratio preserved, PNG) so 40MP+ camera files never trigger payload-size limits or timeouts.
+- **Zero-Drift Normalized Coordinate Mapping**: Store the interactive square `脸部特写精修框` in normalized image-space coordinates (`0..1` relative to the actual image content box, maintaining a square in image pixels). When dragging/resizing on a responsive `<img>` (both Source Photo and Node 4 preview), compute the true rendered image rectangle inside `object-contain` (accounting for letterbox offsets) and convert CSS pixels strictly via `naturalWidth / renderedWidth` and `naturalHeight / renderedHeight`. Never mix container CSS pixels with natural pixels.
+- **Memory & OOM Protection**: Track all `URL.createObjectURL` handles and reliably call `URL.revokeObjectURL` whenever switching source/reference images, re-running a node, unmounting components, or after triggering PNG/ZIP/PSD downloads. Explicitly release temporary offscreen canvases (`canvas.width = 0; canvas.height = 0`) and call `.close()` on any `ImageBitmap` right after pixel extraction/resampling so 4K/8K 8-layer PSD processing never OOM-crashes the browser tab.
+
+### 3. Upload Area & Interactive Face Box
+Two side-by-side drag-and-drop upload cards:
+1. `原片 (Source Cosplay Photo)` — shows detected dimensions and mapped ratio. Includes a draggable/resizable square crop box overlay labeled `脸部特写精修框` (with toggle `启用脸部高清特写拼回`, default ON; also adjustable on the Node 4 preview before re-running Node 4B).
+2. `质感参考图 (Texture & Grading Reference)` — reference for skin finish, neutral-gray 3D sculpting, optical bloom, and background color grading.
+
+### 4. Visual Control Panel (All with Smart Defaults)
+- **液化力度档位**: segmented selector:
+  - `轻微自然` (gentle posture & contour polish)
+  - `标准梨形` (default: 7.5-head East Asian proportion, refined jawline, slim waist, smooth trapezius/armpits, straightened limbs, preserving natural hourglass/pear-shaped hip and thigh fullness)
+  - `二次元强塑形` (stronger waist-to-hip hourglass curve and sleeker limbs)
+  - Checkbox: `保留微梨形腿部肉感` (default checked)
+  - Checkbox: `锁定原片脸型 (便于 PS 像素级无损擦回原脸)` (default unchecked; when checked, Node 2 strictly locks facial outline/jawline/features pixel-aligned to the original photo and only liquifies body and limbs)
+- **背景处理策略**:
+  - Radio: `跟随参考图抽色虚化` (default) / `保留原背景色彩仅做电影感虚化`
+  - Checkbox: `一键移除地面道具 (白地毯/坐箱/灯架)` (default unchecked)
+- **肤质与光学质感预设**:
+  - Segmented selector: `参考图自适应` (default) / `小红书冷白瓷感 + 1/2黑柔` / `写实微颗粒胶片感`
+- **防漂移运行模式**:
+  - Radio: `全自动一跑到底` (default) / `Node 2 液化初修后暂停确认` (pauses after Node 2 showing "继续执行 3A/3B/4" and "重跑 Node 2")
+- **分辨率模式**:
+  - Toggle: `省额度预览 (全程 1K)` / `摄影级阶梯 4K (默认: 2K拆层→2K初修→4K精修合图)`
+- Primary CTA Button: `一键执行全流程后期迁移`
+
+### 5. Automated 5-Node Pipeline, Concurrency & State-Machine Integrity
+Each node card displays live progress, elapsed time, preview thumbnail, PNG download button, a collapsible `本步补充微调指令 (可选)` text input, and an independent `单步重跑 (Re-run)` button using cached upstream outputs without re-running earlier nodes.
+
+- **State Freshness & Pause/Resume Safety**: Store all cached node outputs, per-node supplemental instructions (`Record<NodeId, string>`), controls, and normalized face-box coordinates in a mutable `useRef` mirror (or centralized store) read at execution time so async pipeline functions NEVER capture stale React closures. Specifically, when `Node 2 液化初修后暂停确认` is enabled: after pausing at Node 2, if the user edits Node 2's controls/extra instruction and clicks `重跑 Node 2` (or Node 2's `单步重跑`), subsequent clicking of `继续执行 3A/3B/4` MUST consume the **latest** Node 2 output (and latest Node 1A output), never a stale pre-rerun cache.
+- **Prompt Isolation Guard**: Build every node's final prompt from pure template builders; append ONLY that specific node's trimmed `本步补充微调指令` (if non-empty) as a scoped step instruction, ensuring supplemental edits never mutate base templates or contaminate other nodes.
+
+- **Node 1 — 空间拆层与穿帮初清 (MUST execute 1A & 1B concurrently via `Promise.all`, `2K` in 4K mode / `1K` in preview)**:
+  - **1A Clean Background Plate** (`AUTO`): Remove the cosplayer, held props, hair, and trailing cape completely from Source Photo; clean distracting clutter (passersby, exit signs, wall sockets, light stands, cables) and naturally inpaint the hidden environment at exact perspective. If `一键移除地面道具` is checked, also remove floor rugs/posing boxes and inpaint clean flooring.
+  - **1B Transparent Subject Cutout** (`TRANSPARENT`): Isolate ONLY the cosplayer subject (hair, headwear, props, outfit, stockings, shoes, trailing cape) on a transparent background, preserving exact canvas position, scale, pose, and lighting with crisp alpha edges around hair strands, lace, and fluffy fur.
+
+- **Node 2 — 结构精雕与洁净初修 (1st subject pass, `2K` / `1K`, on Node 1B PNG, `TRANSPARENT`)**:
+  - Apply selected Liquify Intensity (respecting `保留微梨形腿部肉感` and `锁定原片脸型`).
+  - Clean raw flaws: remove acne/blemishes, harsh nasolabial folds, neck creases, cakey makeup patches, dark joint shadows, frizzy wig flyaways and hairspray speckles, awkward fabric wrinkles, loose threads, and visible clear straps.
+  - Lock original costume colors, wig color, stocking color, pose, and exact canvas alignment on a transparent background.
+
+- **Node 3A & Node 3B (run in parallel via `Promise.all` right after Node 2)**:
+  - **Node 3A — 人像影调与质感迁移 (2nd subject pass, `4K` / `1K`, `TRANSPARENT`)**:
+    - Inputs: `[Node 2 Transparent Subject, Reference Image]`.
+    - Commercial cosplay retouching guided by Reference Image and Skin/Optical Preset:
+      - High/Low frequency skin refinement: even luminous porcelain-matte tone removing muddy yellow-gray shadows and oily glare while preserving soft velvety micro-texture.
+      - Neutral gray & Dodge/Burn 3D sculpting: sculpt nose bridge, cheekbones, collarbones, and continuous luminous 3D cylindrical specular highlight ribbons along thighs/calves/stockings.
+      - Wig & PBR materials: combed liquid-silk hair sheen (zero plastic glare); crisp PBR micro-contrast on lace, satin, fur, and metal trim.
+      - Cosplay makeup boost: clear aegyo-sal (卧蚕), sharp liner, radial manga lashes, glassy eye catchlights, restrained M-lip gloss.
+      - Anti-color-bleed lock: transfer ONLY texture, micro-contrast, and lighting finish from Reference Image—NEVER transfer Reference Image's hair color, stocking color (never turn white stockings black), outfit, or props.
+  - **Node 3B — 背景氛围迁移 (`2K` / `1K`, `AUTO`)**:
+    - Inputs: `[Node 1A Background Plate, Reference Image]` (or Node 1A only when preserving original colors).
+    - Apply selected Background Strategy (default: cool monochrome/atmospheric desaturation matching Reference Image + smooth wide-aperture bokeh + dreamy overhead light halation) while preserving exact venue architecture and perspective.
+
+- **Node 4 — 物理融光与光学定调 (Composite, `4K` / `1K`, `AUTO`)**:
+  - Inputs: `[Node 3A Refined Subject, Node 3B Graded Background, Reference Image]`.
+  - Composite Node 3A onto Node 3B at exact aligned positions and scales. Add physically accurate cool-white ambient rim light wrap along hair/shoulders/outfit edges, soft ambient occlusion contact shadows where shoes and trailing fabrics touch surfaces, Face Light Guard (protect clean luminous facial skin from gray/colored spill), and restrained 1/2 Black Pro-Mist / subtle Orton highlight bloom matching the preset/reference.
+
+- **Node 4B — 脸部高清特写精修与羽化拼回 (if enabled, `2K`, `1:1`, `AUTO`)**:
+  - Expand the normalized square face box by `15%` padding on all sides to include neck/chin transition, strictly clamped within image bounds `[0, naturalWidth]` × `[0, naturalHeight]` while keeping a clean square crop region.
+  - Project that exact same clamped normalized rectangle onto BOTH the full-resolution Original Photo (using its `naturalWidth`/`naturalHeight`) and Node 4 Final (using Node 4's `naturalWidth`/`naturalHeight`) to generate aligned crops even across differing resolutions or slight aspect-ratio mapping differences.
+  - Send `[Original HD Face Crop, Node 4 Face Crop, Reference Image]` to refine ONLY eyes, catchlights, lashes, aegyo-sal, lip gloss, nose sculpting, and velvety skin texture while strictly locking original facial likeness and matching Node 4's exact skin tone and ambient lighting.
+  - Blend the 2K refined face patch back onto Node 4 on an HTML5 Canvas at the exact corresponding Node 4 crop rectangle using a smooth elliptical cosine-feathered alpha mask (inner 65% opaque tapering smoothly to 0% at edges), and store both the feathered patch and its normalized rectangle metadata so PSD layer `05_高清特写精修脸层` places and scales it with zero pixel drift on the master canvas.
+
+- **Node 5 — 终稿交付增强 (On-demand manual buttons ONLY — never auto-run)**:
+  1. `一键升频至 8K 终稿` — calls active API provider at `8K` resolution (`AUTO`) to upscale the finalized Node 4 (+ 4B patch) composite.
+  2. `生成透明前景光效层` — `TRANSPARENT`, `4K`, outputs subtle out-of-focus bokeh dust, overhead light wisps, and airy mist aligned with light direction, leaving the central face unobstructed.
+  3. `一键导出多层 PSD (含真·黑蒙版原片保底层)` — pure browser-side export via `ag-psd`. First determine `masterWidth × masterHeight` (`Node 5 8K` if generated, otherwise `Node 4 4K`), then normalize all full-frame layers to the exact master canvas resolution using high-quality Canvas resampling (`imageSmoothingEnabled = true`, `imageSmoothingQuality = "high"`) so every layer aligns 1:1 with zero top-left corner offset. Release temporary resampling canvases once `writePsd` completes and revoke the exported Blob URL after triggering download. Bundle from bottom to top:
+     - `00_原片参考层` (Original Source resampled to master canvas)
+     - `01_背景抽色精修层` (Node 3B resampled)
+     - `02_4K透明精修人物层` (Node 3A resampled)
+     - `03_4K合图融光成片` (Node 4 resampled)
+     - `04_8K终稿成片` (included ONLY if generated)
+     - `05_高清特写精修脸层` (feathered Node 4B patch resampled to exact master-scaled dimensions and positioned at exact master-scaled `left`, `top` coordinates)
+     - `06_原片五官保底层_黑蒙版擦回` (Original Source resampled to master canvas, with a REAL all-black Photoshop layer mask via `ag-psd` `mask: { top: 0, left: 0, right: masterWidth, bottom: masterHeight, defaultColor: 0, disabled: false }` — NEVER fake it using `hidden: true` or `opacity: 0` — so the user can paint with a white soft brush in PS immediately)
+     - `07_前景柔光氛围层` (included ONLY if generated, `blendMode: "screen"`)
+  4. `打包下载全部 PNG (ZIP)` via `jszip`.
+
+### 6. Final Inspection Viewer
+- Interactive **Before / After Split-Curtain Slider** (Original Source vs. Final Output) with `100% / 200%` zoom & drag pan to inspect eyes, lashes, and skin pores.
+- Display active API provider badge, live estimated API cost badge, and clean retry handling for any failed/rate-limited node.
+- Bundle `ag-psd` and `jszip` cleanly in the project dependencies.
